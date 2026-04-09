@@ -1,0 +1,52 @@
+# Python virtual environments
+eaglos/
+infer_yolo/
+venv/
+env/
+ENV/
+.venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Node.js
+node_modules/
+ui/node_modules/
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Docker volumes
+timescale_data/
+
+# Large video files (download from Google Drive)
+data/*.mp4
+*.mp4
+besti.pt
+services/vision/*.pt
+
+# Build outputs
+*.egg-info/
+dist/
+build/

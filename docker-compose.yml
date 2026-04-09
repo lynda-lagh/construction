@@ -1,0 +1,146 @@
+# ============================================================
+# Equipment Utilization System — Docker Compose
+# Run: docker-compose up --build
+# Development: start infra only with:
+#   docker-compose up kafka zookeeper timescaledb
+# ============================================================
+
+services:
+
+  # ── Infrastructure ──────────────────────────────────────
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.0
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    healthcheck:
+      test: ["CMD", "echo", "ruok", "|", "nc", "localhost", "2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports:
+      - "29092:29092"   # exposed to host for local dev
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-equipuser}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-equippass}
+      POSTGRES_DB: ${POSTGRES_DB:-equipdb}
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+      - ./services/db/migrations/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-equipuser} -d ${POSTGRES_DB:-equipdb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ── Microservices ────────────────────────────────────────
+
+  vision:
+    build:
+      context: .
+      dockerfile: services/vision/Dockerfile
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      ROBOFLOW_API_KEY: ${ROBOFLOW_API_KEY:-your-api-key-here}
+      ROBOFLOW_MODEL_ENDPOINT: ${ROBOFLOW_MODEL_ENDPOINT:-https://serverless.roboflow.com/acid-dataset/2}
+      YOLO_MODEL_PATH: ${YOLO_MODEL_PATH:-yolov8n.pt}
+      DETECTION_BACKEND: ${DETECTION_BACKEND:-roboflow}
+      VIDEO_PATH: /data/input_video.mp4
+      INFER_EVERY_N_FRAMES: ${INFER_EVERY_N_FRAMES:-15}
+    volumes:
+      - ./data:/data:ro
+    restart: unless-stopped
+
+  analytics:
+    build:
+      context: .
+      dockerfile: services/analytics/Dockerfile
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    restart: unless-stopped
+
+  db_writer:
+    build:
+      context: .
+      dockerfile: services/db/Dockerfile
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-equipuser}:${POSTGRES_PASSWORD:-equippass}@timescaledb:5432/${POSTGRES_DB:-equipdb}
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-equipuser}:${POSTGRES_PASSWORD:-equippass}@timescaledb:5432/${POSTGRES_DB:-equipdb}
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  ui:
+    build:
+      context: ./ui
+      dockerfile: Dockerfile
+    depends_on:
+      - api
+    ports:
+      - "3000:80"
+    restart: unless-stopped
+
+  # ── Kafka UI ─────────────────────────────────────────────
+  kafdrop:
+    image: obsidiandynamics/kafdrop:latest
+    depends_on:
+      - kafka
+    environment:
+      KAFKA_BROKERCONNECT: kafka:9092
+      JVM_OPTS: "-Xms32M -Xmx64M"
+    ports:
+      - "9000:9000"
+    restart: unless-stopped
+
+volumes:
+  timescale_data:
